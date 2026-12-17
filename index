@@ -1,0 +1,202 @@
+"""
+Part C: Execution using Python Implementation
+โปรเจกต์: วางแผนเข้าร่วมกิจกรรมของมหาวิทยาลัยให้ครบตามเป้าหมาย
+อัลกอริทึม: BFS, DFS, GBFS, A*   (รันได้ใน VS Code ด้วย Python 3.8+ ไม่ต้องติดตั้งไลบรารีเพิ่ม)
+
+การรัน:  python part_c_search.py
+"""
+
+import textwrap
+
+# ------------------------------------------------------------------
+# 1) ข้อมูลของปัญหา (ตรงกับ Part A/B)
+# ------------------------------------------------------------------
+HOURS = [2, 2, 4]                 # ชั่วโมงของ A1 (วิชาการ), A2 (กีฬา), A3 (ค่ายอาสา)
+GOAL_HOURS = 4                    # Goal: ชั่วโมงที่เข้าร่วมแล้ว H >= 4
+INITIAL = "NNN"                   # N = ยังไม่ลง, R = ลงทะเบียนแล้ว, D = เข้าร่วมแล้ว
+
+# (ชื่อ action, ตำแหน่งกิจกรรม, ต้นทุน)  ลำดับนี้ใช้เป็น tie-break
+ACTIONS = [
+    ("Reg A1", 0, 1), ("Reg A2", 1, 1), ("Reg A3", 2, 2),
+    ("Att A1", 0, 3), ("Att A2", 1, 4), ("Att A3", 2, 9),
+]
+
+
+def hours_done(state):
+    """H = ชั่วโมงรวมของกิจกรรมที่เข้าร่วมแล้ว (ตัวอักษร D)"""
+    return sum(HOURS[i] for i in range(3) if state[i] == "D")
+
+
+def is_goal(state):
+    return hours_done(state) >= GOAL_HOURS
+
+
+def heuristic(state):
+    """h(n) = 1.5 x (4 - H)
+    1.5 = ต้นทุน Attend ต่อชั่วโมงที่ถูกที่สุด (Att A1: 3/2)
+    ไม่เกินต้นทุนจริงเสมอ -> admissible (และ consistent)"""
+    return 1.5 * (GOAL_HOURS - min(hours_done(state), GOAL_HOURS))
+
+
+def successors(state):
+    """คืนรายการ (ชื่อ action, สถานะใหม่, ต้นทุน) ที่ทำได้จากสถานะนี้"""
+    result = []
+    for name, i, cost in ACTIONS:
+        if name.startswith("Reg") and state[i] == "N":       # N -> R
+            result.append((name, state[:i] + "R" + state[i + 1:], cost))
+        elif name.startswith("Att") and state[i] == "R":     # R -> D (ต้อง Reg ก่อน)
+            result.append((name, state[:i] + "D" + state[i + 1:], cost))
+    return result
+
+
+# ------------------------------------------------------------------
+# 2) อัลกอริทึมค้นหา: โครงเดียวกัน ต่างกันที่ "วิธีเลือกโหนดจาก Open"
+# ------------------------------------------------------------------
+def priority(algo, node):
+    """ค่าที่ใช้เรียงลำดับใน Open (ค่าน้อย = ถูกเลือกก่อน)
+    node = dict(state, g, parent, action, order)  order = ลำดับที่เข้า Open"""
+    h = heuristic(node["state"])
+    if algo == "BFS":
+        return (node["order"],)                          # เข้าก่อนออกก่อน (FIFO)
+    if algo == "GBFS":
+        return (h, node["order"])                        # h ต่ำสุด
+    if algo == "ASTAR":
+        return (node["g"] + h, h, node["order"])         # f = g + h, tie-break ด้วย h
+    raise ValueError(algo)
+
+
+def search(algo):
+    """ค้นหาแบบ graph search (มี Closed list) ตรวจ Goal ตอนเลือกโหนดออกจาก Open"""
+    order = 0
+    open_list = [dict(state=INITIAL, g=0, parent=None, action=None, order=order)]
+    closed = {}          # state -> node ที่ขยายแล้ว (ใช้ย้อนหาเส้นทาง)
+    trace = []           # เก็บทุกรอบไว้พิมพ์ตาราง Open/Closed
+
+    def open_view():
+        if algo == "DFS":                                # สแต็ก: ตัวบนสุดคือตัวท้าย
+            nodes = list(reversed(open_list))
+        else:
+            nodes = sorted(open_list, key=lambda n: priority(algo, n))
+        out = []
+        for n in nodes:
+            if algo == "GBFS":
+                out.append(f"{n['state']}({heuristic(n['state']):g})")
+            elif algo == "ASTAR":
+                out.append(f"{n['state']}({n['g'] + heuristic(n['state']):g})")
+            else:
+                out.append(n["state"])
+        return out
+
+    trace.append((0, "-", open_view(), []))
+    rounds = 0
+
+    while open_list:
+        # --- เลือกโหนด X จาก Open ตามกฎของแต่ละอัลกอริทึม ---
+        if algo == "DFS":
+            x = open_list.pop()                          # LIFO
+        else:
+            x = min(open_list, key=lambda n: priority(algo, n))
+            open_list.remove(x)
+
+        rounds += 1
+        closed[x["state"]] = x
+
+        # --- ตรวจ Goal ---
+        if is_goal(x["state"]):
+            trace.append((rounds, x["state"], open_view(), list(closed)))
+            return build_result(algo, x, closed, rounds, trace)
+
+        # --- ขยายโหนด: สร้างลูก ตัดสถานะซ้ำ ---
+        children = []
+        for action, new_state, cost in successors(x["state"]):
+            in_open = any(n["state"] == new_state for n in open_list)
+            if new_state in closed or in_open:
+                continue                                  # สถานะซ้ำ ข้าม
+            order += 1
+            children.append(dict(state=new_state, g=x["g"] + cost,
+                                 parent=x["state"], action=action, order=order))
+        if algo == "DFS":
+            children.reverse()                            # ให้ลูกตัวแรกถูกเลือกก่อน
+        open_list.extend(children)
+        trace.append((rounds, x["state"], open_view(), list(closed)))
+
+    return None
+
+
+def build_result(algo, goal_node, closed, rounds, trace):
+    """ย้อนตาม parent จาก Goal กลับไป NNN เพื่อได้แผน"""
+    path, actions, node = [], [], goal_node
+    while node is not None:
+        path.append(node["state"])
+        if node["action"]:
+            actions.append(node["action"])
+        node = closed.get(node["parent"]) if node["parent"] else None
+    return dict(algo=algo, effort=rounds, cost=goal_node["g"],
+                path=path[::-1], actions=actions[::-1], trace=trace)
+
+
+# ------------------------------------------------------------------
+# 3) แสดงผล
+# ------------------------------------------------------------------
+NAMES = {"BFS": "BFS", "DFS": "DFS", "GBFS": "GBFS", "ASTAR": "A*"}
+
+
+def print_table(headers, rows, widths):
+    """พิมพ์ตารางแบบมีเส้นขอบ ข้อความยาวจะถูกตัดขึ้นบรรทัดใหม่ในช่องเดิม
+    (หัวตารางใช้ภาษาอังกฤษ เพื่อให้เส้นขอบตรงกันใน Terminal)"""
+    line = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+
+    def row_text(cells):
+        wrapped = [textwrap.wrap(str(c), w) or [""] for c, w in zip(cells, widths)]
+        height = max(len(w) for w in wrapped)
+        out = []
+        for i in range(height):
+            parts = [(w[i] if i < len(w) else "").ljust(width)
+                     for w, width in zip(wrapped, widths)]
+            out.append("| " + " | ".join(parts) + " |")
+        return out
+
+    print(line)
+    print("\n".join(row_text(headers)))
+    print(line)
+    for r in rows:
+        print("\n".join(row_text(r)))
+        print(line)
+
+
+def print_result(res):
+    print("=" * 78)
+    print(f"{NAMES[res['algo']]}")
+    print("=" * 78)
+    rows = [[r, x, ", ".join(op), ", ".join(cl) if cl else "[ ]"]
+            for r, x, op, cl in res["trace"]]
+    print_table(["Round", "X", "Open", "Closed"], rows, [5, 5, 46, 46])
+    print("-" * 78)
+    print("ลำดับการค้นหา   :", " -> ".join(t[1] for t in res["trace"][1:]))
+    print("Search effort   :", res["effort"])
+    print("เส้นทางคำตอบ    :", " -> ".join(res["path"]))
+    print("แผน (action)    :", " -> ".join(res["actions"]))
+    print("Path length     :", len(res["path"]) - 1)
+    print("ต้นทุนรวม       :", f"{res['cost']:g}")
+    print()
+
+
+def print_summary(results):
+    print("=" * 78)
+    print("สรุปเปรียบเทียบ (Summary)")
+    print("=" * 78)
+    best = min(r["cost"] for r in results)
+    rows = [[NAMES[r["algo"]], r["effort"], len(r["path"]) - 1, f"{r['cost']:g}",
+             "Yes" if r["cost"] == best else "No", " -> ".join(r["actions"])]
+            for r in results]
+    print_table(["Algorithm", "Effort", "Length", "Cost", "Lowest?", "Plan"],
+                rows, [9, 6, 6, 4, 7, 44])
+
+
+if __name__ == "__main__":
+    all_results = []
+    for algo in ["BFS", "DFS", "GBFS", "ASTAR"]:
+        result = search(algo)
+        print_result(result)
+        all_results.append(result)
+    print_summary(all_results)
